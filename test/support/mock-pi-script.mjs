@@ -4,8 +4,17 @@ import path from "node:path";
 const queueDir = process.env.MOCK_PI_QUEUE_DIR;
 
 function fail(message, exitCode = 1) {
-	process.stderr.write(`${message}\n`);
+	fs.writeSync(process.stderr.fd, `${message}\n`);
 	process.exit(exitCode);
+}
+
+function writeStream(stream, chunk) {
+	return new Promise((resolve, reject) => {
+		stream.write(chunk, (error) => {
+			if (error) reject(error);
+			else resolve();
+		});
+	});
 }
 
 function listPendingFiles(dir) {
@@ -78,9 +87,9 @@ function writeSessionFile(args) {
 	}
 }
 
-function writeJsonlLine(entry) {
+async function writeJsonlLine(entry) {
 	const line = typeof entry === "string" ? entry : JSON.stringify(entry);
-	process.stdout.write(`${line}\n`);
+	await writeStream(process.stdout, `${line}\n`);
 }
 
 function extractPlainText(entry) {
@@ -96,14 +105,14 @@ function extractPlainText(entry) {
 	return "";
 }
 
-function writeResponseEntries(entries, jsonMode) {
+async function writeResponseEntries(entries, jsonMode) {
 	for (const entry of entries) {
 		if (jsonMode) {
-			writeJsonlLine(entry);
+			await writeJsonlLine(entry);
 			continue;
 		}
 		const text = extractPlainText(entry);
-		if (text) process.stdout.write(`${text}\n`);
+		if (text) await writeStream(process.stdout, `${text}\n`);
 	}
 }
 
@@ -131,32 +140,32 @@ async function main() {
 				await new Promise((resolve) => setTimeout(resolve, step.delay));
 			}
 			if (Array.isArray(step?.jsonl) && step.jsonl.length > 0) {
-				writeResponseEntries(step.jsonl, jsonMode);
+				await writeResponseEntries(step.jsonl, jsonMode);
 			}
 			if (typeof step?.stderr === "string" && step.stderr.length > 0) {
-				process.stderr.write(step.stderr);
+				await writeStream(process.stderr, step.stderr);
 			}
 		}
 	} else if (Array.isArray(response.jsonl) && response.jsonl.length > 0) {
-		writeResponseEntries(response.jsonl, jsonMode);
+		await writeResponseEntries(response.jsonl, jsonMode);
 	} else if (Array.isArray(response.echoEnv) && response.echoEnv.length > 0) {
 		const envSnapshot = Object.fromEntries(response.echoEnv.map((key) => [key, process.env[key] ?? null]));
-		if (jsonMode) writeJsonlLine(defaultAssistantMessage(JSON.stringify(envSnapshot)));
-		else process.stdout.write(`${JSON.stringify(envSnapshot)}\n`);
+		if (jsonMode) await writeJsonlLine(defaultAssistantMessage(JSON.stringify(envSnapshot)));
+		else await writeStream(process.stdout, `${JSON.stringify(envSnapshot)}\n`);
 	} else if (typeof response.output === "string") {
-		if (jsonMode) writeJsonlLine(defaultAssistantMessage(response.output));
-		else process.stdout.write(`${response.output}\n`);
+		if (jsonMode) await writeJsonlLine(defaultAssistantMessage(response.output));
+		else await writeStream(process.stdout, `${response.output}\n`);
 	}
 
 	if (typeof response.stderr === "string" && response.stderr.length > 0) {
-		process.stderr.write(response.stderr);
+		await writeStream(process.stderr, response.stderr);
 	}
 
 	if (typeof response.keepAliveAfterFinalMessageMs === "number" && response.keepAliveAfterFinalMessageMs > 0) {
 		await new Promise((resolve) => setTimeout(resolve, response.keepAliveAfterFinalMessageMs));
 	}
 
-	process.exit(typeof response.exitCode === "number" ? response.exitCode : 0);
+	process.exitCode = typeof response.exitCode === "number" ? response.exitCode : 0;
 }
 
 main().catch((error) => {
